@@ -414,7 +414,15 @@ preloaded), or from the `./game.mjs` that `-o game.mjs` writes, and call every
 non-IO def, with constructors as `{$: "Name", field: value}` and `Nat` as a
 number. A value crosses without a copy: an `Array`
 argument is the caller's own array, updated in place, so copy it first if you
-keep it.
+keep it. In JS a def's own non-tail recursion runs on the heap past depth 1024, so a
+fold over a long list cannot overflow; recursion through a closure can.
+
+To emit only specific definitions, pass `--export name` once per export.
+An imported definition uses its module name, for example `--export lib:score`.
+To verify the same program with CurveTT before writing the module, use
+`curve PROOF.curve --verdict -o module.mjs --export lib:score`.
+The verdict covers the full source and imports, including definitions the
+module does not export.
 
 ### Monads
 

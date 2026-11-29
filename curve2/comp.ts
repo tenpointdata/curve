@@ -64,6 +64,7 @@ type Scope = {
   rest: HTerm[];
   def: Name;
   fuel: { n: number };
+  gen?: boolean;
 };
 
 type Spare = { cls: number; name: string; taken: boolean };
@@ -1070,6 +1071,19 @@ function done_defs(live = done_live): [Name, Curve.Def][] {
 }
 
 function loop_of(k: Name): Name[] {
+  return cycle_of(FL.loops, k, (s, tail) => tail ? term_spine(s).k : null);
+}
+
+// deep_of is k's cycle of calls that grow the JS stack: all but loop jumps.
+function deep_of(k: Name): Name[] {
+  return cycle_of(FL.deeps, k, (s, tail, at) => {
+    const d = term_spine(s).k;
+    return tail && loop_of(at).includes(d!) ? null : d;
+  });
+}
+
+function cycle_of(m: Map<Name, Name[]>, k: Name,
+  edge: (s: HTerm, tail: boolean, at: Name) => Name | null): Name[] {
   const stack: Name[] = [];
   const visit = (k: Name) => {
     const id = stack.push(k) - 1;
@@ -1077,22 +1091,22 @@ function loop_of(k: Name): Name[] {
     let self = false;
     if (done_live(tld_of(k))) {
       term_any(fun_of(k).h!, (s, tail) => {
-        const d = tail ? term_spine(s).k : null;
+        const d = edge(s, tail, k);
         if (d !== null) {
           const at = stack.indexOf(d);
           self ||= d === k;
-          low = Math.min(low, at >= 0 ? at : FL.loops.has(d) ? low : visit(d));
+          low = Math.min(low, at >= 0 ? at : m.has(d) ? low : visit(d));
         }
         return false;
       });
     }
     if (low === id) {
       const all = stack.splice(id);
-      all.forEach((d) => FL.loops.set(d, all.length > 1 || self ? all : []));
+      all.forEach((d) => m.set(d, all.length > 1 || self ? all : []));
     }
     return low;
   };
-  return memo(FL.loops, k, () => (visit(k), FL.loops.get(k)!));
+  return memo(m, k, () => (visit(k), m.get(k)!));
 }
 
 function flat_of(k: Name): boolean {
@@ -1147,6 +1161,7 @@ function file_new(book: Curve.Book, js: boolean) {
     sites: new Map<Name, number>(),
     srcs: new Map<Name, Set<Name> | null>(),
     loops: new Map<Name, Name[]>(),
+    deeps: new Map<Name, Name[]>(),
     flats: new Map<Name, boolean>(),
     funs: new Map<Name, Fun>(),
     nodes: new Map<Name, Lay>(),
@@ -2852,6 +2867,10 @@ function js_call(sc: Scope, k: Name, args: HTerm[], tail = false): string {
     const v = name_local(sc, "x");
     return `(${v}) => ${f}(${[...exprs, v].join(", ")})`;
   }
+  if (sc.gen && deep_of(sc.seg.def).includes(k)) {
+    const g = `${name_id("$gen_", k)}(${exprs})`;
+    return tail ? g : `(yield ${g})`;
+  }
   if (def_foreign(tld) || tail) {
     return `${f}(${exprs.join(", ")})`;
   }
@@ -3029,11 +3048,11 @@ function js_match(sc: Scope, x: HTerm, ty: HTerm | null, args: string[]): void {
     js_func(sc, h, null, [...fs, ...args.slice(1)])]));
 }
 
-function js_def(k: Name, def: Curve.Def): void {
+function js_def(k: Name, def: Curve.Def, gen = false): void {
   if (intr_of(k)) {
     return;
   }
-  const sc = scope_new();
+  const sc = { ...scope_new(), gen };
   sc.seg.def = k;
   FL.unit!.segs.push(sc.seg);
   const { live, h } = fun_of(k);
@@ -3044,14 +3063,9 @@ function js_def(k: Name, def: Curve.Def): void {
   if (def_foreign(def)) {
     params.push(name_local(sc, "k"));
   }
-  block(sc, `function ${name_id("$", k)}(${params.join(", ")}) {`, () => {
-    if (def_foreign(def)) {
-      const K = ty_wnf(tele_unbind(def.T).doms.at(-1)![2]);
-      return file_push(sc, `return { $: ${JSON.stringify(k)
-        }, args: [${live.map(([, , A], i) => host(A, params[i], true))
-        }], kont: (x) => ${params.at(-1)}(${host(K?.$ === "All" ? K.A : null,
-        "x", false)}) };`);
-    }
+  const deep = !gen && deep_of(k).length > 0;
+  const g = name_id("$gen_", k);
+  const body = () => {
     if (loop.length === 0) {
       return js_func(sc, h!, def.T, params);
     }
@@ -3068,8 +3082,28 @@ function js_def(k: Name, def: Curve.Def): void {
           js_func(fx, fun_of(d).h!, tld_of(d).T, ps);
         });
       }));
+  };
+  block(sc, `function${gen ? "* " + g : " " + name_id("$", k)}(${
+    params.join(", ")}) {`, () => {
+    if (def_foreign(def)) {
+      const K = ty_wnf(tele_unbind(def.T).doms.at(-1)![2]);
+      return file_push(sc, `return { $: ${JSON.stringify(k)
+        }, args: [${live.map(([, , A], i) => host(A, params[i], true))
+        }], kont: (x) => ${params.at(-1)}(${host(K?.$ === "All" ? K.A : null,
+        "x", false)}) };`);
+    }
+    if (!deep) {
+      return body();
+    }
+    file_push(sc, `if (run_depth > 1023) {`, `  return run_deep(${g}(${params}));`,
+      "}", "run_depth++;");
+    block(sc, "try {", body);
+    block(sc, "finally {", () => file_push(sc, "run_depth--;"));
   });
   file_push(sc, "");
+  if (deep) {
+    js_def(k, def, true);
+  }
 }
 
 // Across a host edge a Nat comes in as a number nat_in checks; text gets
@@ -3081,15 +3115,20 @@ function host(A: HTerm | null, x: string, out: boolean): string {
     : k === "F32" && !out ? `Math.fround(${x})` : x;
 }
 
-// A module (the .curve loader, -o <out>.mjs) roots and exports each callable
-// def by book name: "lib:value" differs from a root "lib.value".
-export function js_lib(book: Curve.Book, mod = false): string {
+// Module export keys distinguish imported "lib:value" from root "lib.value".
+export function js_lib(book: Curve.Book, mod = false, exports?: readonly string[]): string {
   FL = file_new(book, true);
-  const outs = !mod ? null : [...new Set(FL.book.order)].filter((k) => {
+  const eligible = !mod ? null : [...new Set(book.order)].filter((k) => {
     const t = tld_of(k);
-    return done_live(t) && !t.b && t.x === 0 && io_base(FL.book, t.T) === null;
+    return done_live(t) && !t.b && t.x === 0 && io_base(book, t.T) === null;
   });
-  file_book(outs ?? ["main"]);
+  const missing = exports?.find((k) => !eligible?.includes(k));
+  if (missing !== undefined) {
+    FL = null!;
+    throw new Error("Not a module export: " + missing);
+  }
+  const outs = exports ?? eligible;
+  file_book(outs === null ? ["main"] : [...outs]);
   for (const [k, def] of done_defs(fun_runs)) {
     unit_emit(unit_new(k, () => js_def(k, def)));
   }
@@ -3116,7 +3155,7 @@ export function js_lib(book: Curve.Book, mod = false): string {
   PROBES.length = 1;
   const js = RUNTIME + effs + "// Program\n// =======\n\n" + [...funs,
     ...entries, ...[...FL.tabs].map(([r, i]) => `const TAB_${i} = [${r}];`)].join("\n")
-    + lib;
+    + "\n" + lib;
   // a module's host outlives its book
   if (mod) {
     FL = null!;
@@ -6107,6 +6146,30 @@ function run_loop(r) {
 function run_lib(f, n) {
   return (...a) => a.length < n ? run_lib((...b) => f(...a, ...b), n - a.length)
     : run_loop(f(...a));
+}
+
+// A deep def runs on the JS stack to depth 1024, then as its generator,
+// which yields each call it awaits and returns a value or its tail call.
+let run_depth = 0;
+const RUN_GEN = Object.getPrototypeOf(function* () {}).prototype;
+
+function run_deep(g) {
+  const st = [];
+  for (let v; ;) {
+    const r = g.next(v);
+    v = r.value;
+    if (!r.done) {
+      st.push(g);
+      g = v;
+    } else if (RUN_GEN.isPrototypeOf(v)) {
+      g = v;
+    } else if (st.length === 0) {
+      return v;
+    } else {
+      v = run_loop(v);
+      g = st.pop();
+    }
+  }
 }
 
 // Effect
