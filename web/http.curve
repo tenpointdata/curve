@@ -1,0 +1,157 @@
+import Base
+
+type Method is Data:
+  Get{}
+  Head{}
+  Post{}
+  Put{}
+  Patch{}
+  Delete{}
+  Options{}
+
+type Field is Data:
+  Field{key: String, value: String}
+
+type Request is Data:
+  Request{method: String, path: String, params: List<&2, Field>, query: List<&2, Field>, headers: List<&2, Field>, body: String}
+
+type Response is Data:
+  Response{status: U32, headers: List<&2, Field>, body: String}
+
+type Route is Data:
+  Route{method: Method, pattern: String, handler: U32}
+
+def field(key: String, value: String) -> Field:
+  Field{key, value}
+
+def route(method: Method, pattern: String, handler: U32) -> Route:
+  Route{method, pattern, handler}
+
+def found(equal: Bool, value: String, next: Unit -> Maybe<&2, String>) -> Maybe<&2, String>:
+  match equal:
+    case True{}:
+      Some{value}
+    case False{}:
+      next(Unit{})
+
+def lookup(+key: String, fields: List<&2, Field>) -> Maybe<&2, String>:
+  match fields:
+    case []:
+      None{}
+    case Field{name, value} <> tail:
+      found(String.eq(key, name), value, ignored => lookup(key, tail))
+
+def param(key: String, request: Request) -> Maybe<&2, String>:
+  match request:
+    case Request{_, _, params, _, _, _}:
+      lookup(key, params)
+
+def query_param(key: String, request: Request) -> Maybe<&2, String>:
+  match request:
+    case Request{_, _, _, query, _, _}:
+      lookup(key, query)
+
+def header(lowercase_name: String, request: Request) -> Maybe<&2, String>:
+  match request:
+    case Request{_, _, _, _, headers, _}:
+      lookup(lowercase_name, headers)
+
+def body(request: Request) -> String:
+  match request:
+    case Request{_, _, _, _, _, text}:
+      text
+
+def text(status: U32, body: String) -> Response:
+  Response{status, [field("content-type", "text/plain; charset=utf-8")], body}
+
+def json(status: U32, encoded: String) -> Response:
+  Response{status, [field("content-type", "application/json; charset=utf-8")], encoded}
+
+type HttpsRequest is Data:
+  HttpsRequest{method: Method, url: String, headers: List<&2, Field>, body: String}
+
+type FetchFailure is Data:
+  InvalidRequest{}
+  OriginDenied{}
+  TimedOut{}
+  Cancelled{}
+  ResponseTooLarge{}
+  TransportError{}
+
+type FetchResult is Data:
+  Received{status: U32, headers: List<&2, Field>, body: String}
+  FetchFailed{reason: FetchFailure}
+
+type Action is Type:
+  Send{response: Response}
+  FetchHttps{request: HttpsRequest, next: FetchResult -> Action}
+
+def send(response: Response) -> Action:
+  Send{response}
+
+def https(request: HttpsRequest, next: FetchResult -> Action) -> Action:
+  FetchHttps{request, next}
+
+def get(url: String, next: FetchResult -> Action) -> Action:
+  https(HttpsRequest{Get{}, url, [], ""}, next)
+
+def resume(action: Action, result: FetchResult) -> Action:
+  match action:
+    case Send{response}:
+      Send{response}
+    case FetchHttps{_, next}:
+      next(result)
+
+type RequestHead is Data:
+  RequestHead{method: String, path: String, params: List<&2, Field>, query: List<&2, Field>, headers: List<&2, Field>}
+
+type BodyInput is Data:
+  BodyChunk{bytes: List<&2, U32>}
+  BodyEnd{}
+  BodyTooLarge{}
+  BodyFailed{}
+
+type BodyOutput is Type:
+  BodyStop{}
+  BodyAbort{}
+  BodyWrite{bytes: List<&2, U32>, next: Unit -> BodyOutput}
+  BodyRead{next: BodyInput -> BodyOutput}
+
+type StreamAction is Type:
+  StreamRead{next: BodyInput -> StreamAction}
+  StreamReply{status: U32, headers: List<&2, Field>, body: BodyOutput}
+
+def read_stream(next: BodyInput -> StreamAction) -> StreamAction:
+  StreamRead{next}
+
+def stream_reply(status: U32, headers: List<&2, Field>, body: BodyOutput) -> StreamAction:
+  StreamReply{status, headers, body}
+
+def stream_resume(action: StreamAction, input: BodyInput) -> StreamAction:
+  match action:
+    case StreamRead{next}:
+      next(input)
+    case StreamReply{status, headers, body}:
+      StreamReply{status, headers, body}
+
+def advance_body(body: BodyOutput) -> BodyOutput:
+  match body:
+    case BodyWrite{_, next}:
+      next(Unit{})
+    case BodyRead{next}:
+      BodyRead{next}
+    case BodyStop{}:
+      BodyStop{}
+    case BodyAbort{}:
+      BodyAbort{}
+
+def resume_body(body: BodyOutput, input: BodyInput) -> BodyOutput:
+  match body:
+    case BodyRead{next}:
+      next(input)
+    case BodyWrite{bytes, next}:
+      BodyWrite{bytes, next}
+    case BodyStop{}:
+      BodyStop{}
+    case BodyAbort{}:
+      BodyAbort{}

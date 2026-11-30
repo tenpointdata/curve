@@ -47,7 +47,8 @@ lines its run must print, and the gates run on the mini cluster.
                         config.yml, for Curve's GitHub project
     $SITE_REPO          optional registry and release service checkout, used
                         by the hosted ping and chart-generation gates
-    optimization/       constraint gate, evidence ledgers, scheduling and DARC adapters
+    optimization/       constraint gate, evidence ledgers, scheduling, DARC adapters
+                        and proof receipts (--receipt, curve receipt verify/junit)
 
 ## Curve language and optimization
 
@@ -56,6 +57,9 @@ command resolve through `~/.local/bin`. Use the Composite Curve skill and
 [HANDOFF.md](HANDOFF.md). On other hosts, resolve the checkout and CLI first.
 Run `curve optimize --help` for constrained optimization and use the ledger
 to keep feasibility, ranking and method comparison separate.
+
+Curve branches and pull requests belong in `tenpointdata/curve`. Treat the
+upstream Bend repository as read-only.
 
 ## Handoff policy
 
