@@ -1,0 +1,95 @@
+# Non-tail recursion 100,000 calls deep: a first-wins right fold, a call
+# under a helper, a def that both jumps and recurses, and a
+# continuation-shaped traversal. JS runs the stack past depth 1024 on the heap.
+import Base
+
+type Ev is Data:
+  Ev{id: Nat, score: Nat}
+
+def ev(+i: Nat) -> Ev:
+  Ev{i, Nat.mod(Nat.mul(i, 7919n), 97n)}
+
+def evs(+n: Nat, +i: Nat) -> List<&2, Ev>:
+  match n:
+    case 0n:
+      Nil{}
+    case 1n+p:
+      ev(i) <> evs(p, 1n+i)
+
+def keep(c: Bool, a: Ev, b: Ev) -> Ev:
+  match c:
+    case True{}:
+      a
+    case False{}:
+      b
+
+# a is earlier than the best of the rest, so a keeps a tie
+def pick(a: Ev, r: Maybe<&2, Ev>) -> Maybe<&2, Ev>:
+  match a:
+    case Ev{+ia, +sa}:
+      match r:
+        case None{}:
+          Some{Ev{ia, sa}}
+        case Some{w}:
+          match w:
+            case Ev{+iw, +sw}:
+              Some{keep(Nat.is_ge(sa, sw), Ev{ia, sa}, Ev{iw, sw})}
+
+def best(xs: List<&2, Ev>) -> Maybe<&2, Ev>:
+  match xs:
+    case Nil{}:
+      None{}
+    case h <> t:
+      pick(h, best(t))
+
+def show(m: Maybe<&2, Ev>) -> String:
+  match m:
+    case None{}:
+      "none"
+    case Some{e}:
+      match e:
+        case Ev{i, s}:
+          Nat.show(i) ++ " " ++ Nat.show(s)
+
+# the recursive call is an argument of a helper call
+def depth(xs: List<&2, Nat>) -> Nat:
+  match xs:
+    case Nil{}:
+      0n
+    case h <> t:
+      Nat.add(depth(t), 1n)
+
+# skips zeros with a jump and counts the rest off the tail
+def count(xs: List<&2, Nat>) -> Nat:
+  match xs:
+    case Nil{}:
+      0n
+    case h <> t:
+      match h:
+        case 0n:
+          count(t)
+        case 1n+p:
+          1n+count(t)
+
+def walk(xs: List<&2, Nat>, k: Nat -> Nat) -> Nat:
+  match xs:
+    case Nil{}:
+      k(0n)
+    case h <> t:
+      walk(t, v => k(Nat.add(h, v)))
+
+def main() -> IO(Unit):
+  do IO<Unit>:
+    IO.print(show(best(evs(100000n, 0n))))
+    IO.print(show(best(evs(3n, 5n))))
+    IO.print(show(best(Nil{})))
+    IO.print(Nat.show(depth(List.range(100001n))))
+    IO.print(Nat.show(count(List.range(100000n))))
+    IO.print(Nat.show(walk(List.range(100000n), v => v)))
+
+#|61 96
+#|6 81
+#|none
+#|100001
+#|99999
+#|4999950000
