@@ -402,13 +402,18 @@ const effectFiles = (base: string): string[] => {
 
 const cachedCurve = (dir: string): boolean => {
   try {
-    return [...PATCHED, "safe.ts", "base.curve",
+    const main = nodeFs.readFileSync(nodePath.join(dir, "main.ts"), "utf8");
+    return [...PATCHED, "safe.ts", "base.curve", ...mainDependencies(main),
       ...effectFiles(nodeFs.readFileSync(nodePath.join(dir, "base.curve"), "utf8"))]
       .every((file) => nodeFs.statSync(nodePath.join(dir, file)).isFile());
   } catch {
     return false;
   }
 };
+
+// Newer releases import the ABI generator eagerly; older releases lack it.
+const mainDependencies = (main: string): string[] =>
+  /from\s+["']\.\/abi\.ts["']/.test(main) ? ["abi.ts"] : [];
 
 // The newest release, from git's list of refs (GitHub's API limits calls).
 // It asks at most once a day (a missing or damaged note asks again).
@@ -471,6 +476,8 @@ export const fetchCurve = async (
   const base = await fetched("base.curve");
   const effs = effectFiles(base[1]);
   const files = [base, ...(await Promise.all([...PATCHED, "safe.ts", ...effs].map(fetched)))];
+  const main = files.find(([file]) => file === "main.ts")![1];
+  files.push(...await Promise.all(mainDependencies(main).map(fetched)));
   nodeFs.mkdirSync(nodePath.join(cache, tag), { recursive: true });
   const part = nodeFs.mkdtempSync(nodePath.join(cache, tag, ".part-"));
   try {
